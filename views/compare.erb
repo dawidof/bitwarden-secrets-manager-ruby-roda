@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Compare Projects - Bitwarden Secrets</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      margin: 0;
+      padding: 20px;
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+      background: white;
+      border-radius: 16px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+      padding: 30px;
+    }
+    h1 {
+      margin: 0 0 20px 0;
+      color: #1a1a1a;
+      font-size: 32px;
+      font-weight: 700;
+    }
+    h2 {
+      color: #2d3748;
+      font-size: 22px;
+      font-weight: 600;
+      margin-top: 25px;
+    }
+    .nav-links {
+      margin-bottom: 25px;
+      padding: 15px 20px;
+      background: linear-gradient(135deg, #434343 0%, #000000 100%);
+      border-radius: 10px;
+      display: flex;
+      gap: 20px;
+    }
+    .nav-links a {
+      color: white;
+      text-decoration: none;
+      font-weight: 500;
+      font-size: 14px;
+      padding: 8px 16px;
+      border-radius: 6px;
+      transition: all 0.2s;
+      background: rgba(255,255,255,0.1);
+    }
+    .nav-links a:hover {
+      background: rgba(255,255,255,0.2);
+      transform: translateY(-1px);
+    }
+    .comparison-table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      margin-top: 20px;
+      background: white;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+    }
+    .comparison-table th,
+    .comparison-table td {
+      padding: 14px 16px;
+      text-align: left;
+    }
+    .comparison-table th {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      font-weight: 600;
+      position: sticky;
+      top: 0;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .comparison-table td {
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .comparison-table tr:last-child td {
+      border-bottom: none;
+    }
+    .comparison-table tr:hover {
+      background-color: rgba(102, 126, 234, 0.05);
+    }
+    .has-key {
+      background: linear-gradient(135deg, #d4edda 0%, #c3e6cb 100%);
+      text-align: center;
+      font-weight: 600;
+      color: #155724;
+    }
+    .missing-key {
+      background: linear-gradient(135deg, #f8d7da 0%, #f5c6cb 100%);
+      text-align: center;
+      font-weight: 600;
+      color: #721c24;
+    }
+    .key-column {
+      font-weight: 600;
+      background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);
+      color: #2d3748;
+      font-family: 'Monaco', 'Courier New', monospace;
+      font-size: 13px;
+    }
+    .project-stats {
+      margin: 20px 0;
+      padding: 20px;
+      background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+    }
+    .project-stats h3 {
+      margin-top: 0;
+      color: #2d3748;
+      font-size: 20px;
+      font-weight: 600;
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 15px;
+      margin-top: 15px;
+    }
+    .stat-item {
+      padding: 15px 20px;
+      background: white;
+      border-radius: 8px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+      border-left: 4px solid #667eea;
+      transition: all 0.2s;
+    }
+    .stat-item:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 4px 12px rgba(102, 126, 234, 0.2);
+    }
+    .stat-item strong {
+      display: block;
+      color: #2d3748;
+      font-size: 16px;
+      margin-bottom: 5px;
+    }
+    .stat-item span {
+      color: #667eea;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    p {
+      color: #4a5568;
+      font-size: 14px;
+      margin: 15px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Compare Projects</h1>
+    <div class="nav-links">
+      <a href="/secrets">Back to Secrets</a>
+      <a href="/logout">Logout</a>
+    </div>
+
+    <div class="project-stats">
+      <h3>Project Statistics</h3>
+      <div class="stats-grid">
+        <% @secrets_by_project.each do |project_id, data| %>
+          <div class="stat-item">
+            <strong><%= data['name'] %></strong>
+            <span><%= data['keys'].length %> keys</span>
+          </div>
+        <% end %>
+      </div>
+    </div>
+
+    <h2>Key Comparison Matrix</h2>
+    <p>YES = Key exists in project | NO = Key missing from project</p>
+    
+    <table class="comparison-table">
+      <thead>
+        <tr>
+          <th>Key</th>
+          <% @secrets_by_project.each do |project_id, data| %>
+            <th><%= data['name'] %></th>
+          <% end %>
+        </tr>
+      </thead>
+      <tbody>
+        <% @all_keys.each do |key| %>
+          <tr>
+            <td class="key-column"><%= key %></td>
+            <% @secrets_by_project.each do |project_id, data| %>
+              <% if data['keys'].include?(key) %>
+                <td class="has-key">YES</td>
+              <% else %>
+                <td class="missing-key">NO</td>
+              <% end %>
+            <% end %>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+
+    <% if @all_keys.empty? %>
+      <p>No secrets found in any project.</p>
+    <% end %>
+  </div>
+</body>
+</html>

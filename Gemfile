@@ -1,0 +1,10 @@
+source "https://rubygems.org"
+
+gem "roda"
+gem "rack"
+gem "rackup"
+gem "erubi"
+gem "tilt"
+gem "rack-session"
+gem "puma"
+gem "bitwarden-sdk-secrets", "~> 1.0"
