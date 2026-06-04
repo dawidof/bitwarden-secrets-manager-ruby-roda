@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Unlock - BW Editor</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      background: #f8fafc; margin: 0; padding: 24px; min-height: 100vh;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .container { max-width: 450px; width: 100%; background: white; border-radius: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 40px; }
+    h1 { margin: 0 0 30px 0; color: #0f172a; font-size: 36px; font-weight: 900; text-align: center; letter-spacing: -1px; }
+    .form-row { margin-bottom: 20px; }
+    label { display: block; font-weight: 600; margin-bottom: 8px; color: #0f172a; font-size: 14px; }
+    input[type="password"] { width: 100%; padding: 12px 16px; border: 2px solid #e2e8f0; border-radius: 10px; font-size: 15px; transition: all 0.2s; }
+    input[type="password"]:focus { outline: none; border-color: #475569; box-shadow: 0 0 0 3px rgba(71,85,105,0.1); }
+    button { width: 100%; background: #0f172a; color: white; padding: 14px; border: none; border-radius: 10px; cursor: pointer; font-size: 16px; font-weight: 600; transition: all 0.2s; }
+    button:hover { background: #1e293b; transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+    .error { background: #fee2e2; color: #dc2626; padding: 12px 16px; border-radius: 8px; margin-bottom: 15px; border-left: 4px solid #dc2626; font-size: 14px; }
+    .reset-link { text-align: center; margin-top: 24px; }
+    .reset-link a { color: #94a3b8; font-size: 13px; text-decoration: none; }
+    .reset-link a:hover { color: #dc2626; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Unlock Vault</h1>
+    <% if @flash[:error] %><div class="error"><%= @flash[:error] %></div><% end %>
+    <form method="post" action="/unlock">
+      <div class="form-row">
+        <label for="password">Master Password</label>
+        <input type="password" id="password" name="password" required autofocus autocomplete="off">
+      </div>
+      <button type="submit">Unlock</button>
+    </form>
+    <div class="reset-link">
+      <a href="/reset">Reset vault (deletes all data)</a>
+    </div>
+  </div>
+</body>
+</html>

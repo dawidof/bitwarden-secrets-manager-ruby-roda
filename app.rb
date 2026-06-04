@@ -1,5 +1,8 @@
 require "roda"
 require "cgi"
+require "fileutils"
+require_relative "lib/crypto"
+require_relative "lib/storage"
 require_relative "lib/bitwarden_client"
 
 class App < Roda
@@ -10,55 +13,161 @@ class App < Roda
     r.public
 
     @flash = {}
+    @flash = session[:flash] if session[:flash]
+    session[:flash] = nil
 
     r.root do
-      if error = r.params["error"]
-        @flash[:error] = CGI.unescape(error)
+      r.redirect "/unlock"
+    end
+
+    r.get "setup" do
+      storage = Storage.new
+      if storage.master_password_set?
+        r.redirect "/unlock"
       end
-      if success = r.params["success"]
-        @flash[:success] = CGI.unescape(success)
+      view "setup"
+    end
+
+    r.post "setup" do
+      storage = Storage.new
+      if storage.master_password_set?
+        r.redirect "/unlock"
       end
-      if session[:access_token] && session[:organization_id]
-        r.redirect "/secrets"
+
+      password = r.params["password"]
+      confirm = r.params["confirm"]
+
+      if !password || password.length < 6
+        @flash[:error] = "Password must be at least 6 characters"
+        view "setup"
+      elsif password != confirm
+        @flash[:error] = "Passwords do not match"
+        view "setup"
       else
-        view "login"
+        storage.set_master_password(password)
+        session[:master_key] = hex_encode(storage.master_key(password))
+        r.redirect "/profiles?success=" + CGI.escape("Vault created. Add a profile to get started.")
       end
     end
 
-    r.post "login" do
-      access_token = r.params["access_token"]
-      organization_id = r.params["organization_id"]
-      if access_token && organization_id
-        begin
-          client = BitwardenClient.new(access_token: access_token, organization_id: organization_id)
-          session[:access_token] = access_token
-          session[:organization_id] = organization_id
-          r.redirect "/secrets?success=" + CGI.escape("Logged in successfully")
-        rescue => e
-          @flash[:error] = "Login failed: #{e.message}"
-          view "login"
-        end
+    r.get "unlock" do
+      storage = Storage.new
+      unless storage.master_password_set?
+        r.redirect "/setup"
+      end
+      session.delete(:master_key)
+      session.delete(:access_token)
+      session.delete(:organization_id)
+      view "unlock"
+    end
+
+    r.post "unlock" do
+      storage = Storage.new
+      password = r.params["password"]
+
+      if password && storage.verify_master_password(password)
+        session[:master_key] = hex_encode(storage.master_key(password))
+        r.redirect "/profiles"
       else
-        @flash[:error] = "Access token and organization ID are required"
-        view "login"
+        @flash[:error] = "Incorrect password"
+        view "unlock"
+      end
+    end
+
+    r.get "lock" do
+      session.delete(:master_key)
+      session.delete(:access_token)
+      session.delete(:organization_id)
+      session.clear
+      r.redirect "/unlock"
+    end
+
+    r.get "reset" do
+      storage = Storage.new
+      if storage.master_password_set?
+        @has_data = true
+        view "reset"
+      else
+        r.redirect "/setup"
+      end
+    end
+
+    r.post "reset" do
+      FileUtils.rm_f(Storage::DB_PATH)
+      session.clear
+      r.redirect "/setup?success=" + CGI.escape("All data has been deleted")
+    end
+
+    r.on "profiles" do
+      check_vault_unlocked(r)
+
+      r.get do
+        storage = Storage.new
+        key = decode_key
+        $stderr.puts "[DEBUG] session master_key hex: #{session[:master_key]&.slice(0, 16)}..."
+        $stderr.puts "[DEBUG] decode_key bytes: #{key&.bytesize}B"
+        $stderr.puts "[DEBUG] DB profile count: #{storage.instance_variable_get(:@db).get_first_value('SELECT COUNT(*) FROM profiles')}"
+        @profiles = storage.list_profiles(key)
+        $stderr.puts "[DEBUG] list_profiles returned: #{@profiles.length} profiles"
+        view "profiles"
+      end
+
+      r.post "add" do
+        storage = Storage.new
+        name = r.params["name"]
+        access_token = r.params["access_token"]
+        organization_id = r.params["organization_id"]
+
+        begin
+          $stderr.puts "[DEBUG] add_profile: name=#{name}, key_bytes=#{decode_key&.bytesize}B"
+          storage.add_profile(name, access_token, organization_id, decode_key)
+          $stderr.puts "[DEBUG] add_profile: success"
+          session[:flash] = { success: "Profile '#{name}' saved" }
+        rescue => e
+          session[:flash] = { error: e.message }
+        end
+        r.redirect "/profiles"
+      end
+
+      r.on Integer do |id|
+        r.post "use" do
+          storage = Storage.new
+          creds = storage.unlock_profile(id, decode_key)
+          if creds
+            session[:access_token] = creds[:access_token]
+            session[:organization_id] = creds[:organization_id]
+            r.redirect "/secrets"
+          else
+            r.redirect "/profiles?error=" + CGI.escape("Failed to unlock profile")
+          end
+        end
+
+        r.post "delete" do
+          storage = Storage.new
+          storage.delete_profile(id)
+          session[:flash] = { success: "Profile deleted" }
+          r.redirect "/profiles"
+        end
       end
     end
 
     r.get "logout" do
-      session.clear
-      r.redirect "/?success=" + CGI.escape("Logged out")
+      session.delete(:access_token)
+      session.delete(:organization_id)
+      r.redirect "/profiles"
     end
 
-    # Route handler for secrets
     r.on "secrets" do
-      # Handle named routes first (update, create) - these must come before String matcher
+      check_login(r)
+
       r.post "update" do
-        check_login(r)
         begin
           client = get_client
           updates = r.params["secrets"] || {}
+          secret_ids = updates.keys
+          secrets_lookup = client.get_secrets_batch(secret_ids).each_with_object({}) { |s, h| h[s["id"]] = s }
           updates.each do |id, data|
-            secret = client.get_secret(id)
+            secret = secrets_lookup[id]
             key = data["key"] || secret["key"]
             value = data["value"] || secret["value"]
             note = data["note"] || secret["note"]
@@ -73,7 +182,6 @@ class App < Roda
       end
 
       r.post "create" do
-        check_login(r)
         begin
           client = get_client
           key = r.params["key"]
@@ -88,10 +196,8 @@ class App < Roda
         end
       end
 
-      # Single secret edit routes (dynamic UUID parameter)
       r.on String do |secret_id|
         r.get do
-          check_login(r)
           begin
             client = get_client
             @secret = client.get_secret(secret_id)
@@ -109,7 +215,6 @@ class App < Roda
         end
 
         r.post "update" do
-          check_login(r)
           begin
             client = get_client
             secret = client.get_secret(secret_id)
@@ -125,7 +230,6 @@ class App < Roda
         end
 
         r.post "delete" do
-          check_login(r)
           begin
             client = get_client
             client.delete_secret(secret_id)
@@ -136,9 +240,7 @@ class App < Roda
         end
       end
 
-      # List all secrets (must come after named routes)
       r.get do
-        check_login(r)
         if success = r.params["success"]
           @flash[:success] = CGI.unescape(success)
         end
@@ -147,18 +249,18 @@ class App < Roda
         end
         begin
           client = get_client
-          secret_list = client.list_secrets
-          # Get full details for each secret (list only returns id, key, organizationId)
-          all_secrets = secret_list.map { |s| client.get_secret(s["id"]) }
-          
-          # Filter by project if project_id parameter is provided
+          all_secrets = client.sync_secrets || begin
+            secret_list = client.list_secrets
+            client.get_secrets_batch(secret_list.map { |s| s["id"] })
+          end
+
           @selected_project_id = r.params["project_id"]
           if @selected_project_id && !@selected_project_id.empty?
             @secrets = all_secrets.select { |s| (s["projectId"] || "") == @selected_project_id }
           else
             @secrets = all_secrets
           end
-          
+
           @projects = client.list_projects
           view "secrets"
         rescue => e
@@ -172,16 +274,17 @@ class App < Roda
       begin
         client = get_client
         project_id = r.params["project_id"]
-        
+
         if !project_id
           r.redirect "/secrets?error=" + CGI.escape("Project ID is required")
         end
-        
-        # Get all secrets in the project
-        all_secrets = client.list_secrets.map { |s| client.get_secret(s["id"]) }
+
+        all_secrets = client.sync_secrets || begin
+          secret_list = client.list_secrets
+          client.get_secrets_batch(secret_list.map { |s| s["id"] })
+        end
         project_secrets = all_secrets.select { |s| s["projectId"] == project_id }
-        
-        # Find duplicates
+
         seen_keys = {}
         duplicates = []
         project_secrets.each do |secret|
@@ -192,19 +295,18 @@ class App < Roda
             seen_keys[key] = secret["id"]
           end
         end
-        
+
         if duplicates.empty?
           r.redirect "/secrets?success=" + CGI.escape("No duplicates found in this project")
         end
-        
-        # Delete duplicates with rate limiting
+
         deleted_count = 0
         duplicates.each_with_index do |secret_id, index|
           client.delete_secret(secret_id)
           deleted_count += 1
           sleep(1.5) if index < duplicates.length - 1
         end
-        
+
         r.redirect "/secrets?success=" + CGI.escape("Deleted #{deleted_count} duplicate secrets")
       rescue => e
         r.redirect "/secrets?error=" + CGI.escape("Failed to delete duplicates: #{e.message}")
@@ -215,11 +317,12 @@ class App < Roda
       check_login(r)
       begin
         client = get_client
-        secret_list = client.list_secrets
-        all_secrets = secret_list.map { |s| client.get_secret(s["id"]) }
+        all_secrets = client.sync_secrets || begin
+          secret_list = client.list_secrets
+          client.get_secrets_batch(secret_list.map { |s| s["id"] })
+        end
         @projects = client.list_projects
-        
-        # Group secrets by project
+
         @secrets_by_project = {}
         @projects.each do |project|
           project_id = project["id"]
@@ -229,8 +332,7 @@ class App < Roda
             "keys" => project_secrets.map { |s| s["key"] }.sort
           }
         end
-        
-        # Find secrets not in any project
+
         unassigned_secrets = all_secrets.select { |s| s["projectId"].nil? || s["projectId"].empty? }
         if unassigned_secrets.any?
           @secrets_by_project["unassigned"] = {
@@ -238,10 +340,9 @@ class App < Roda
             "keys" => unassigned_secrets.map { |s| s["key"] }.sort
           }
         end
-        
-        # Collect all unique keys
+
         @all_keys = all_secrets.map { |s| s["key"] }.uniq.sort
-        
+
         view "compare"
       rescue => e
         r.redirect "/?error=" + CGI.escape("Failed to compare projects: #{e.message}")
@@ -271,24 +372,24 @@ class App < Roda
         client = get_client
         source_project_id = r.params["source_project_id"]
         destination_project_id = r.params["destination_project_id"]
-        
+
         if !source_project_id || !destination_project_id
           r.redirect "/projects?error=" + CGI.escape("Source and destination projects are required")
         end
-        
+
         if source_project_id == destination_project_id
           r.redirect "/projects?error=" + CGI.escape("Source and destination projects must be different")
         end
-        
-        # Get all secrets from source and destination projects
-        all_secrets = client.list_secrets.map { |s| client.get_secret(s["id"]) }
+
+        all_secrets = client.sync_secrets || begin
+          secret_list = client.list_secrets
+          client.get_secrets_batch(secret_list.map { |s| s["id"] })
+        end
         source_secrets = all_secrets.select { |s| s["projectId"] == source_project_id }
         dest_secrets = all_secrets.select { |s| s["projectId"] == destination_project_id }
-        
-        # Get set of existing keys in destination
+
         existing_keys = dest_secrets.map { |s| s["key"] }.to_set
-        
-        # Copy each secret to the destination project, skipping duplicates
+
         copied_count = 0
         skipped_count = 0
         source_secrets.each do |secret|
@@ -298,15 +399,14 @@ class App < Roda
             client.create_secret(secret["key"], secret["value"], secret["note"], [destination_project_id])
             copied_count += 1
           end
-          # Add delay between requests to avoid rate limiting
           sleep(1.5) if (copied_count + skipped_count) < source_secrets.length
         end
-        
+
         source_project = client.list_projects.find { |p| p["id"] == source_project_id }
         dest_project = client.list_projects.find { |p| p["id"] == destination_project_id }
         source_name = source_project ? source_project["name"] : "Unknown"
         dest_name = dest_project ? dest_project["name"] : "Unknown"
-        
+
         message = "Copied #{copied_count} secrets from '#{source_name}' to '#{dest_name}'"
         message += " (#{skipped_count} already existed)" if skipped_count > 0
         r.redirect "/projects?success=" + CGI.escape(message)
@@ -315,19 +415,36 @@ class App < Roda
       end
     end
 
-    # Set flash for next request
     session[:flash] = @flash if @flash.any?
   end
 
   private
 
+  def storage
+    @_storage ||= Storage.new
+  end
+
+  def hex_encode(bytes)
+    bytes.unpack1("H*")
+  end
+
+  def decode_key
+    [session[:master_key]].pack("H*") if session[:master_key]
+  end
+
+  def check_vault_unlocked(r)
+    unless session[:master_key]
+      r.redirect "/unlock"
+    end
+  end
+
   def check_login(r)
     unless session[:access_token] && session[:organization_id]
-      r.redirect "/?error=" + CGI.escape("Please login first")
+      r.redirect "/profiles?error=" + CGI.escape("Please select a profile first")
     end
   end
 
   def get_client
-    BitwardenClient.new(access_token: session[:access_token], organization_id: session[:organization_id])
+    BitwardenClient.for(access_token: session[:access_token], organization_id: session[:organization_id])
   end
 end
